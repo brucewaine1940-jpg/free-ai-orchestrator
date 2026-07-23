@@ -1,0 +1,130 @@
+import streamlit as st
+import requests
+import json
+
+st.set_page_config(layout="wide")
+st.title("🤖 Free Collaborative Multi-AI System")
+
+# 1. Sidebar Setup for API Keys & Mode
+st.sidebar.header("Configuration")
+api_key = st.sidebar.text_input("Enter OpenRouter API Key", type="password")
+mode = st.sidebar.radio("Select Processing Mode:", ["Side-by-Side Comparison", "Collaborative AI Team"])
+
+# Initialize session state for persistent chat history
+if "chat_history" not in st.session_state:
+    st.session_state.chat_history = []
+
+# Clear chat history button
+if st.sidebar.button("Clear Chat History"):
+    st.session_state.chat_history = []
+    st.rerun()
+
+# 2. Free Models Selection
+models = {
+    "Llama 3 (Meta)": "meta-llama/llama-3-8b-instruct:free",
+    "Gemma 2 (Google)": "google/gemma-2-9b-it:free"
+}
+
+# 3. Helper Function to Call OpenRouter API
+def call_openrouter(model_id, prompt_messages):
+    try:
+        response = requests.post(
+            url="https://openrouter.ai",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json"
+            },
+            data=json.dumps({
+                "model": model_id,
+                "messages": prompt_messages
+            })
+        )
+        if response.status_code == 200:
+            return response.json()['choices'][0]['message']['content']
+        else:
+            return f"API Error {response.status_code}: {response.text}"
+    except Exception as e:
+        return f"Connection Error: {str(e)}"
+
+# 4. Display Existing Chat History (Memory UI)
+st.subheader("Chat History")
+for chat in st.session_state.chat_history:
+    with st.chat_message(chat["role"]):
+        st.write(chat["content"])
+
+# 5. User Input Section
+user_input = st.chat_input("Ask your AI team anything...")
+
+if user_input:
+    if not api_key:
+        st.error("⚠️ Please enter your OpenRouter API key in the sidebar.")
+    else:
+        # Display the user's message immediately
+        with st.chat_message("user"):
+            st.write(user_input)
+        
+        # Build payload including historical context (Memory)
+        history_context = []
+        for chat in st.session_state.chat_history:
+            # For simplicity, we feed general context back as user/assistant pairs
+            if "Side-by-Side" in mode:
+                history_context.append({"role": chat["role"], "content": chat["content"]})
+            else:
+                # In collaborative mode, flatten past conversations to maintain context
+                history_context.append({"role": "user" if chat["role"]=="user" else "assistant", "content": chat["content"]})
+        
+        current_user_message = {"role": "user", "content": user_input}
+        
+        # --- MODE 1: SIDE-BY-SIDE ---
+        if mode == "Side-by-Side Comparison":
+            col1, col2 = st.columns(2)
+            cols = [col1, col2]
+            
+            combined_history_entry = f"**User:** {user_input}\n\n"
+            
+            for (model_name, model_id), col in zip(models.items(), cols):
+                with col:
+                    st.caption(f"🤖 {model_name}")
+                    with st.spinner(f"{model_name} is thinking..."):
+                        messages_payload = history_context + [current_user_message]
+                        answer = call_openrouter(model_id, messages_payload)
+                        st.write(answer)
+                        combined_history_entry += f"**{model_name} Output:**\n{answer}\n\n"
+            
+            # Save the final results to memory
+            st.session_state.chat_history.append({"role": "user", "content": user_input})
+            st.session_state.chat_history.append({"role": "assistant", "content": combined_history_entry})
+
+        # --- MODE 2: COLLABORATIVE AI TEAM ---
+        elif mode == "Collaborative AI Team":
+            with st.chat_message("assistant"):
+                # Step A: Llama 3 acts as the Analyst/Researcher
+                with st.spinner("Llama 3 (Analyst) is processing..."):
+                    analyst_prompt = f"Analyze this request and break down the core components needed to solve it: {user_input}"
+                    analyst_messages = history_context + [{"role": "user", "content": analyst_prompt}]
+                    analyst_output = call_openrouter(models["Llama 3 (Meta)"], analyst_messages)
+                    
+                    st.markdown("### 📋 Analyst Notes (Llama 3)")
+                    st.write(analyst_output)
+                
+                st.divider()
+                
+                # Step B: Gemma 2 acts as the Writer/Synthesizer using Llama's input
+                with st.spinner("Gemma 2 (Writer) is finalizing..."):
+                    writer_prompt = (
+                        f"Review the user's request: '{user_input}'. "
+                        f"Incorporate these analytical notes from your team member: '{analyst_output}'. "
+                        f"Deliver a highly accurate, cohesive final response to the user."
+                    )
+                    writer_messages = history_context + [{"role": "user", "content": writer_prompt}]
+                    final_output = call_openrouter(models["Gemma 2 (Google)"], writer_messages)
+                    
+                    st.markdown("### ✍️ Final Cohesive Response (Gemma 2)")
+                    st.write(final_output)
+            
+            # Save the entire sequence to memory so the next prompt knows what happened
+            st.session_state.chat_history.append({"role": "user", "content": user_input})
+            st.session_state.chat_history.append({
+                "role": "assistant", 
+                "content": f"**Analyst Notes:**\n{analyst_output}\n\n**Final Response:**\n{final_output}"
+            })
